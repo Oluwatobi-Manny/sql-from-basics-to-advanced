@@ -52,8 +52,8 @@ SELECT
    order_count,
       customer_count,
       ROUND(COALESCE(total_revenue::NUMERIC / NULLIF(order_count, 0), 0), 2) AS average_order_value,
-      ROUND(COALESCE(cancelled_orders::NUMERIC / NULLIF(total_orders, 0), 0), 2) AS cancellation_rate,
-      ROUND(COALESCE(returned_lines::NUMERIC / NULLIF(delivered_plus_returned_lines, 0), 0), 2) AS return_rate
+      ROUND(COALESCE(cancelled_orders::NUMERIC / NULLIF(total_orders, 0), 0) * 100, 2) AS cancellation_rate,
+      ROUND(COALESCE(returned_lines::NUMERIC / NULLIF(delivered_plus_returned_lines, 0), 0) * 100, 2) AS return_rate
    FROM aggregated_calc;
 
 -- Create a second view for monthly performance.
@@ -165,12 +165,12 @@ category_aggregated AS (
 )
 SELECT
    top_level_category,
-   total_revenue,
+   SUM(total_revenue) AS total_revenue,
    SUM(units_sold) AS units_sold,
    SUM(order_count) AS order_count,
    COALESCE(ROUND(SUM(total_revenue)::NUMERIC / NULLIF(SUM(SUM(total_revenue)) OVER (), 0) * 100, 1), 0) AS revenue_share
 FROM category_aggregated
-GROUP BY top_level_category, total_revenue
+GROUP BY top_level_category
 ORDER BY top_level_category, revenue_share DESC;
 
 -- These views should help the CEO understand which locations and product categories contribute most to
@@ -273,8 +273,8 @@ customer_segments AS (
       customer_name,
       city,
       last_order_date,
-      COALESCE(CURRENT_DATE - signed_up_date, NULL) AS days_since_signup,
-      COALESCE(CURRENT_DATE - last_order_date, NULL) AS recency_days,
+      COALESCE((SELECT MAX(order_date)::DATE FROM orders) - signed_up_date, NULL) AS days_since_signup,
+      COALESCE((SELECT MAX(order_date)::DATE FROM orders) - last_order_date, NULL) AS recency_days,
       frequency,
       total_spend
    FROM customer_orders
@@ -292,7 +292,7 @@ SELECT
       WHEN frequency >= 3 AND total_spend >= 20000 AND recency_days <= 90 THEN 'Loyal'
       WHEN days_since_signup <= 30 AND recency_days <= 30 THEN 'New Active User'
       WHEN days_since_signup <= 30 THEN 'New Inactive User'
-      WHEN recency_days BETWEEN 31 AND 90 THEN 'At risk'
+      WHEN recency_days BETWEEN 31 AND 90 THEN 'AFhet risk'
       WHEN recency_days > 90 THEN 'Lost'
       ELSE 'Active'  -- Customers who don't fit any of the above categories but have made purchases.
    END AS customer_segment
@@ -461,8 +461,8 @@ WITH executive_summary AS(
    
    SELECT 
       'total_non_cancelled_orders', 
-      COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'cancelled')::TEXT 
-   FROM orders
+      order_count::TEXT 
+   FROM reporting.headline_kpis
    
    UNION ALL
    
@@ -470,15 +470,14 @@ WITH executive_summary AS(
       'active_customers',
       COALESCE((
          SELECT customer_count::TEXT
-         FROM reporting.segment_performance 
-         WHERE customer_segment = 'Active'), '0')
+         FROM reporting.headline_kpis), '0')
    
    UNION ALL
    
    SELECT
       'average_order_value', 
-      ROUND(AVG(average_order_value)::NUMERIC, 2)::TEXT 
-   FROM reporting.monthly_kpis
+      ROUND(average_order_value::NUMERIC, 2)::TEXT 
+   FROM reporting.headline_kpis
    
    UNION ALL
    
@@ -537,3 +536,41 @@ ORDER BY metric;
 -- (revenue, order volume, cancellations, returns, stock risk), not describe how the pipeline works.
 -- Too many numbers bury the important ones, and a real problem in one metric gets lost among a dozen that are fine.
 -- A stable, small set can be compared month to month, so trends are easy to see and everyone reads the same figures.
+
+-- PROBLEM 8: WRITTEN INSIGHTS: FIVE CEO FINDINGS
+/*
+1. Revenue performance:
+   Total revenue is 978,397.93 USD. Last full month's revenue was 48,699.90 against 55,699.86 the month
+   before, a 12.6% decrease.
+   
+   Recommendation: Aim the recovery effort at the Lost segment (finding 4) instead of running broad 
+   marketing, since the decline lines up with customers who have stopped ordering.
+
+2. Revenue concentration:
+   Electronics contributed 72% of total revenue and New York contributed 14.3%.
+   
+   Recommendation: Keep investing in Electronics and test promotions in New York. Because 72% of revenue
+   sits in one category, also track the other top-level category (Home Appliances) to reduce dependence.
+
+3. Operations:
+   6 products are below the stock threshold. The most urgent is the Double Door Refrigerator: 6 units
+   in stock, 36 sold in the last 90 days, about 15 days of stock left at that pace (a sales-velocity
+   estimate, not a guaranteed stockout date).
+   
+   Recommendation: Reorder the refrigerator first so delivery lands before the 15-day estimate, then
+   restock the other five in order of days left.
+   
+4. Customer behavior:
+   The Lost segment ranks highest by : 48 customers, 59.25% of customers and 50% of revenue.
+   
+   Recommendation: Prioritize a win-back campaign for Lost customers, starting with those who spent the
+   most, and track how many place an order within 30 days of contact.
+   
+5. Risk and data quality:
+   The cancellation rate is 0.16% and the return rate is 0.58%. 
+   1 data quality check failed: orders with no order items.
+   
+   Recommendation: Count the affected orders and the revenue they carry. Orders without items inflate the
+   order count and understate average order value (6,353.23), so fix the source before relying on those
+   figures.
+*/
